@@ -69,6 +69,9 @@ pub struct Options {
     pub bin_name_base: String,
     pub object_specs: Vec<DBObjectSpec>,
     pub batch_size: usize,
+    pub max_concurrent: usize,
+    pub acquire_timeout_secs: u64,
+    pub worker_threads: usize,
 }
 
 pub fn parse_options() -> Result<Options, String> {
@@ -101,6 +104,9 @@ pub fn parse_options() -> Result<Options, String> {
             .map(|s| parse_object_spec_list(s).unwrap())
             .unwrap_or_else(|| vec![DBObjectSpec::default()]),
         batch_size: usize::from_str(matches.value_of("batch_size").unwrap()).unwrap(),
+        max_concurrent: usize::from_str(matches.value_of("max_concurrent").unwrap_or("50")).unwrap(),
+        acquire_timeout_secs: u64::from_str(matches.value_of("acquire_timeout_secs").unwrap_or("30")).unwrap(),
+        worker_threads: usize::from_str(matches.value_of("worker_threads").unwrap_or(&*NUM_CPUS)).unwrap(),
     })
     .and_then(|opts| custom_validations(&opts).map(|()| opts))
 }
@@ -152,9 +158,17 @@ fn build_cli() -> App<'static, 'static> {
                 .default_value("0"),
         )
         .arg(
-            Arg::from_usage("-c, --concurrency 'No. threads used to generate load'")
+            Arg::from_usage("-c, --concurrency 'No. workers (async tasks) used to generate load'")
                 .validator(|val| validate::<i64>(val, "Must be number".into()))
                 .default_value(&*NUM_CPUS),
+        )
+        .arg(
+            Arg::with_name("worker_threads")
+                .long("worker-threads")
+                .short("t")
+                .help("Number of Tokio runtime worker threads")
+                .default_value(&*NUM_CPUS)
+                .validator(|v| validate::<usize>(v, "Must be positive number".into())),
         )
         .arg(
             Arg::from_usage(
@@ -203,6 +217,27 @@ fn build_cli() -> App<'static, 'static> {
                 .long("batch-size")
                 .help("Applicable only for RU workload. Disabled by default")
                 .default_value("1")
+        )
+        .arg(
+            Arg::with_name("max_concurrent")
+                .long("max-concurrent")
+                .help("Max concurrent operations globally (0 = unlimited). Pipelining per worker is derived from this and concurrency.")
+                .default_value("50")
+                .validator(|v| validate::<usize>(v, "Must be number".into())),
+        )
+        .arg(
+            Arg::with_name("pipeline_depth")
+                .long("pipeline-depth")
+                .hidden(true)
+                .help("Deprecated: ignored; pipeline depth is derived from --max-concurrent and --concurrency.")
+                .validator(|v| validate::<usize>(v, "Must be positive number".into())),
+        )
+        .arg(
+            Arg::with_name("acquire_timeout_secs")
+                .long("acquire-timeout-secs")
+                .help("Timeout in seconds when waiting for a concurrency permit")
+                .default_value("30")
+                .validator(|v| validate::<u64>(v, "Must be number".into())),
         )
         .after_help(AFTER_HELP.trim())
 }

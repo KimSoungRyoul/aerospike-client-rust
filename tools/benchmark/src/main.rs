@@ -37,7 +37,7 @@ mod workers;
 
 use std::sync::Arc;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 
 use aerospike::{Client, ClientPolicy, Result as AerospikeResult};
 
@@ -51,21 +51,6 @@ use crate::generator::{KeyRangeGen, RandomKeyRange};
 use crate::workers::Workload;
 
 fn main() {
-    let num_cores: usize = std::thread::available_parallelism()
-        .expect("error retrieving number of CPU cores.")
-        .into();
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(num_cores)
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            benchmark().await;
-        })
-}
-
-async fn benchmark() {
-    let _ = env_logger::try_init();
     let options = match cli::parse_options() {
         Ok(options) => options,
         Err(err) => {
@@ -73,6 +58,19 @@ async fn benchmark() {
             std::process::exit(2);
         }
     };
+
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(options.worker_threads)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            benchmark(options).await;
+        })
+}
+
+async fn benchmark(options: Options) {
+    let _ = env_logger::try_init();
 
     match connect(&options).await {
         Ok(client) => run_workload(client, options).await,
@@ -122,8 +120,19 @@ async fn run_workload(client: Client, opts: Options) {
         keys,
         concurrency,
         batch_size,
+        max_concurrent,
+        acquire_timeout_secs,
         ..
     } = opts;
+
+    let semaphore = (max_concurrent > 0).then(|| Arc::new(Semaphore::new(max_concurrent)));
+    // Derive per-worker pipeline depth from global max_concurrent so one knob controls concurrency.
+    let concurrency_usize = concurrency as usize;
+    let pipeline_depth = if max_concurrent > 0 {
+        (max_concurrent / concurrency_usize).max(1)
+    } else {
+        1
+    };
 
     let args = Arc::new(
         Args::builder()
@@ -132,6 +141,9 @@ async fn run_workload(client: Client, opts: Options) {
             .bin_name_base(bin_name_base)
             .object_specs(object_specs)
             .batch_size(batch_size)
+            .pipeline_depth(pipeline_depth)
+            .max_concurrent(max_concurrent)
+            .acquire_timeout_secs(acquire_timeout_secs)
             .build()
             .unwrap(),
     );
@@ -141,15 +153,25 @@ async fn run_workload(client: Client, opts: Options) {
 
     if workload == Workload::Initialize {
         for keys in KeyPartitions::new(namespace_ref, set_ref, start_key, keys, concurrency) {
-            let mut worker =
-                Worker::for_workload(workload, client.clone(), send.clone(), args.clone());
+            let mut worker = Worker::for_workload(
+                workload,
+                client.clone(),
+                send.clone(),
+                args.clone(),
+                semaphore.clone(),
+            );
             let handle = tokio::spawn(async move { worker.run(keys).await });
             worker_handles.push(handle);
         }
     } else {
-        for _ in 0..opts.concurrency {
-            let mut worker =
-                Worker::for_workload(workload, client.clone(), send.clone(), args.clone());
+        for _ in 0..opts.worker_threads {
+            let mut worker = Worker::for_workload(
+                workload,
+                client.clone(),
+                send.clone(),
+                args.clone(),
+                semaphore.clone(),
+            );
             let key_range = RandomKeyRange::new(
                 Arc::clone(&namespace_ref),
                 Arc::clone(&set_ref),

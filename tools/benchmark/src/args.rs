@@ -32,6 +32,9 @@ pub struct Args {
     pub batch_policy: BatchPolicy,
     pub write_policy: WritePolicy,
     pub read_policy: ReadPolicy,
+    pub pipeline_depth: usize,
+    pub max_concurrent: usize,
+    pub acquire_timeout_secs: u64,
 }
 
 #[derive(Debug, Default)]
@@ -41,6 +44,9 @@ pub struct ArgBuilder {
     object_specs: Option<Vec<DBObjectSpec>>,
     batch_size: Option<usize>,
     workload: Option<Workload>,
+    pipeline_depth: Option<usize>,
+    max_concurrent: Option<usize>,
+    acquire_timeout_secs: Option<u64>,
 }
 
 impl ArgBuilder {
@@ -65,6 +71,21 @@ impl ArgBuilder {
 
     pub fn workload(mut self, workload: Workload) -> Self {
         self.workload = Some(workload);
+        self
+    }
+
+    pub fn pipeline_depth(mut self, pipeline_depth: usize) -> Self {
+        self.pipeline_depth = Some(pipeline_depth);
+        self
+    }
+
+    pub fn max_concurrent(mut self, max_concurrent: usize) -> Self {
+        self.max_concurrent = Some(max_concurrent);
+        self
+    }
+
+    pub fn acquire_timeout_secs(mut self, acquire_timeout_secs: u64) -> Self {
+        self.acquire_timeout_secs = Some(acquire_timeout_secs);
         self
     }
 
@@ -99,6 +120,9 @@ impl ArgBuilder {
             batch_write_policy,
             write_policy,
             read_policy,
+            pipeline_depth: self.pipeline_depth.unwrap_or(1),
+            max_concurrent: self.max_concurrent.unwrap_or(0),
+            acquire_timeout_secs: self.acquire_timeout_secs.unwrap_or(30),
         })
     }
 }
